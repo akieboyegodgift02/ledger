@@ -53,7 +53,6 @@ export async function recoverStaleJobs() {
                     UPDATE jobs
                     SET
                         status = 'PENDING',
-                        attempts = 0,
                         available_at = NOW() + INTERVAL '5 seconds',
                         locked_at = NULL
                     WHERE id = ${job.id}

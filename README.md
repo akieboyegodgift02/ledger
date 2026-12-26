@@ -20,7 +20,7 @@ flowchart TB
         Wallet["Wallet Module<br/>/wallets · /wallets/:walletId"]
         Deposit["Deposit Module<br/>POST /deposits"]
         Transfer["Transfer Module<br/>POST /transfers"]
-        MW --> Auth & Wallet & Transfer
+        MW --> Auth & Wallet & Deposit & Transfer
     end
 
     subgraph DB["PostgreSQL"]
@@ -115,8 +115,8 @@ Every transaction acquires locks in the exact same global order, eliminating cir
 - Amounts are validated (`amount > 0n`, `fromWalletId !== toWalletId`) and compared using JavaScript `BigInt` arithmetic to prevent floating-point precision bugs.
 
 ### 5. Two-Layer Idempotency (Duplicate & Retry Protection)
-`POST /transfers` requires an `idempotency-key` header enforced by Fastify JSON Schema validation. Duplicate requests are handled safely at two layers:
-1. **In-transaction check:** After locking the wallets, `createTransfer` queries `transactions` for an existing record matching `(initiated_by_user_id, idempotency_key)` and returns it directly without creating duplicate ledger entries.
+Both `POST /transfers` and `POST /deposits` require an `idempotency-key` header enforced by Fastify JSON Schema validation. Duplicate requests are handled safely at two layers:
+1. **In-transaction check:** After locking the wallet row(s), `createTransfer` and `createDeposit` query `transactions` for an existing record matching `(initiated_by_user_id, idempotency_key)` and return it directly without creating duplicate ledger entries. (`createDeposit` verifies ownership before checking the idempotency key.)
 2. **Unique constraint fallback:** If concurrent requests race on the same key, PostgreSQL's `transaction_user_idempotency_key_unique` constraint rejects the duplicate insert with SQLSTATE `23505`. The `catch` block catches that exact constraint error, fetches the committed transaction, and returns it.
 
 ### 6. Transactional Outbox & Worker Claim Safety (`FOR UPDATE SKIP LOCKED`)
@@ -136,7 +136,7 @@ Every transaction acquires locks in the exact same global order, eliminating cir
 | `GET` | `/auth/me` | JWT | Returns the authenticated user payload |
 | `GET` | `/wallets` | JWT | Lists wallets belonging to the authenticated user |
 | `GET` | `/wallets/:walletId` | JWT | Returns a single wallet owned by the user |
-| `POST` | `/deposits` | No | Credits a wallet inside a locked DB transaction |
+| `POST` | `/deposits` | JWT + `idempotency-key` | Credits an owned wallet inside a locked, idempotent DB transaction |
 | `POST` | `/transfers` | JWT + `idempotency-key` | Performs an atomic double-entry transfer and enqueues a notification job |
 
 ### Error Mapping (`src/app.ts`)
