@@ -2,6 +2,8 @@
 
 A wallet and payment ledger API built with TypeScript, Fastify, and PostgreSQL. It implements JWT authentication (Argon2 password hashing), double-entry accounting, idempotent transfers and deposits, concurrency-safe balance checks, real-time rule-based fraud detection, and a PostgreSQL-backed transactional outbox worker.
 
+**Live API:** https://ledger-beige-alpha.vercel.app
+
 > **Note:** Earlier planning notes live in [architecture.md](./architecture.md) and [core-entities.md](./core-entities.md). This README reflects the **currently implemented** system.
 
 ---
