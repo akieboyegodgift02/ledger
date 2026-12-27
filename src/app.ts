@@ -1,9 +1,12 @@
 import "dotenv/config";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
 import Fastify, { type FastifyError } from "fastify";
 import fastifyJwt from "@fastify/jwt";
 
 import { sql } from "./db/index.js";
+import { recoverStaleJobs } from "./modules/jobs/job.service.js";
+import { processNextJob } from "./modules/jobs/job.worker.js";
 
 // Error Handlers
 import { EmailAlreadyExistsError } from "./errors/email-already-exists-error.js";
@@ -121,6 +124,25 @@ export async function buildApp() {
     };
   });
 
+  app.get("/api/cron/worker", async (request, reply) => {
+    const cronSecret = process.env.CRON_SECRET;
+    if (cronSecret && request.headers.authorization !== `Bearer ${cronSecret}`) {
+      return reply.status(401).send({ error: "Unauthorized" });
+    }
+
+    const recovery = await recoverStaleJobs();
+    let processed = 0;
+    const maxJobsPerRun = 25;
+
+    while (processed < maxJobsPerRun) {
+      const job = await processNextJob();
+      if (!job) break;
+      processed++;
+    }
+
+    return { recovery, processed };
+  });
+
   await app.register(fastifyJwt, {
     secret: process.env.JWT_SECRET,
   });
@@ -131,6 +153,21 @@ export async function buildApp() {
   await app.register(walletRoutes);
 
   return app;
+}
+
+let cachedApp: Awaited<ReturnType<typeof buildApp>> | null = null;
+
+export default async function handler(
+  req: IncomingMessage,
+  res: ServerResponse,
+) {
+  if (!cachedApp) {
+    const app = await buildApp();
+    await app.ready();
+    cachedApp = app;
+  }
+
+  cachedApp.server.emit("request", req, res);
 }
 
 const isDirectRun =
