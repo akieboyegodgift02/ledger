@@ -1,6 +1,6 @@
 # Ledger
 
-A wallet and payment ledger API built with TypeScript, Fastify, and PostgreSQL. It implements JWT authentication (Argon2 password hashing), double-entry accounting, idempotent transfers, concurrency-safe balance checks, and a PostgreSQL-backed transactional outbox worker.
+A wallet and payment ledger API built with TypeScript, Fastify, and PostgreSQL. It implements JWT authentication (Argon2 password hashing), double-entry accounting, idempotent transfers and deposits, concurrency-safe balance checks, real-time rule-based fraud detection, and a PostgreSQL-backed transactional outbox worker.
 
 > **Note:** Earlier planning notes live in [architecture.md](./architecture.md) and [core-entities.md](./core-entities.md). This README reflects the **currently implemented** system.
 
@@ -20,7 +20,9 @@ flowchart TB
         Wallet["Wallet Module<br/>/wallets · /wallets/:walletId"]
         Deposit["Deposit Module<br/>POST /deposits"]
         Transfer["Transfer Module<br/>POST /transfers"]
+        Fraud["Fraud Module<br/>fraud.rules.ts · fraud.service.ts"]
         MW --> Auth & Wallet & Deposit & Transfer
+        Transfer --> Fraud
     end
 
     subgraph DB["PostgreSQL"]
@@ -29,6 +31,7 @@ flowchart TB
         Wallets[("wallets")]
         Tx[("transactions")]
         Entries[("ledger_entries")]
+        FraudTbl[("fraud_assessments")]
         Jobs[("jobs<br/>(transactional outbox)")]
     end
 
@@ -45,6 +48,7 @@ flowchart TB
     Wallet --> Wallets
     Deposit -->|"sql.begin + FOR UPDATE"| Wallets & Tx & Entries
     Transfer -->|"sql.begin + ordered FOR UPDATE"| Wallets & Tx & Entries & Jobs
+    Fraud -->|"velocity queries + audit insert"| Tx & Entries & FraudTbl
     JobSvc -->|"FOR UPDATE SKIP LOCKED"| Jobs
 ```
 
@@ -145,10 +149,37 @@ Both `POST /transfers` and `POST /deposits` require an `idempotency-key` header 
 | --- | --- |
 | Schema validation error | `400 Bad Request` |
 | `InvalidCredentialsError` / invalid JWT | `401 Unauthorized` |
-| `WalletOwnershipError` | `403 Forbidden` |
+| `WalletOwnershipError` / `FraudBlockedError` | `403 Forbidden` |
 | `WalletNotFoundError` | `404 Not Found` |
 | `InsufficientBalanceError` / `EmailAlreadyExistsError` | `409 Conflict` |
 | Unhandled error | `500 Internal Server Error` |
+
+---
+
+## Fraud Detection
+
+Outgoing transfers run through a real-time, rule-based risk engine ([fraud.rules.ts](src/modules/fraud/fraud.rules.ts), [fraud.service.ts](src/modules/fraud/fraud.service.ts)) **inside** the locked transfer transaction so velocity and volume signals reflect the latest committed ledger state:
+
+| Rule | Signal | Weight |
+| --- | --- | --- |
+| `HIGH_AMOUNT` / `VERY_HIGH_AMOUNT` | Amount `>= 1,000,000` / `>= 5,000,000` | `+30` / `+50` |
+| `VELOCITY_BURST` / `VELOCITY_BURST_CRITICAL` | `>= 3` / `>= 5` completed transfers in 1 min | `+25` / `+45` |
+| `REPEATED_RECIPIENT` / `REPEATED_RECIPIENT_HIGH` | `>= 2` / `>= 3` transfers to same wallet in 10 min | `+15` / `+35` |
+| `DAILY_VOLUME_LIMIT_EXCEEDED` | Projected 24h outgoing volume `>= 5,000,000` | `+40` |
+| `NEAR_FULL_BALANCE_DRAIN` | Draining `>= 95%` of a balance `>= 10,000` | `+25` |
+| `AMOUNT_ANOMALY_VS_BASELINE` | Amount `>= 5×` 30-day average (with `>= 3` prior transfers) | `+30` |
+
+Scores are capped at `100` and mapped to decisions: `ALLOW` (`0–39`), `REVIEW` (`40–69`, transfer completes + queues `FRAUD_ALERT`), and `BLOCK` (`70–100`).
+
+When a transfer is **blocked**:
+- `transactions` stores the attempt with `status = 'BLOCKED'`, `fraud_assessments` stores `{ risk_score, decision, reasons }`, and a `FRAUD_ALERT` job is inserted into `jobs`.
+- `sql.begin` returns instead of throwing so PostgreSQL **commits** the audit trail while writing **zero** `ledger_entries`.
+- `FraudBlockedError` (`403 Forbidden`) is thrown *after* commit, and idempotent retries with the same key replay the same `403` response.
+
+Apply the schema migration before running transfers against PostgreSQL:
+```bash
+psql "$DATABASE_URL" -f src/db/migrations/001_fraud_assessments.sql
+```
 
 ---
 
@@ -166,6 +197,12 @@ npm run dev
 
 # Run the background outbox worker (separate terminal)
 npm run worker
+
+# Unit tests (no database required)
+npm test
+
+# Integration & concurrency tests (requires running API + migrated test DB)
+npm run test:integration
 
 # Typecheck / build / start production bundle
 npm run typecheck

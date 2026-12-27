@@ -7,6 +7,7 @@ import fastifyJwt from "@fastify/jwt";
 import { EmailAlreadyExistsError } from "./errors/email-already-exists-error.js";
 import { InvalidCredentialsError } from "./errors/invalid-credentials-error.js";
 import { WalletOwnershipError } from "./errors/wallet-ownership-error.js";
+import { FraudBlockedError } from "./errors/fraud-blocked-error.js";
 
 // Routes
 import { authRoutes } from "./modules/auth/auth.route.js"
@@ -87,6 +88,16 @@ app.setErrorHandler((error: FastifyError, request, reply)=>{
       error: "Not Found",
       message: error.message,
     })
+  }
+
+  if (error instanceof FraudBlockedError) {
+    return reply.status(403).send({
+      statusCode: 403,
+      error: "Forbidden",
+      message: error.message,
+      riskScore: error.riskScore,
+      reasons: error.reasons,
+    });
   }
   
   request.log.error(error);

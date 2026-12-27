@@ -3,6 +3,11 @@ import { sql } from "../../../db/index.js";
 import postgres, {type TransactionSql} from "postgres"
 import { InsufficientBalanceError } from "../../../errors/insufficient-balance-error.js";
 import { WalletOwnershipError } from "../../../errors/wallet-ownership-error.js";
+import { FraudBlockedError } from "../../../errors/fraud-blocked-error.js";
+import {
+    assessTransferRisk,
+    recordFraudAssessment,
+} from "../../fraud/fraud.service.js";
 
 export async function createTransfer (
     //function signature
@@ -57,7 +62,7 @@ export async function createTransfer (
 
 
     try {
-        return await sql.begin( async (tx)=>{
+        const outcome = await sql.begin( async (tx)=>{
 
             const wallets = await lockWallet(tx, walletIds);
 
@@ -82,7 +87,27 @@ export async function createTransfer (
             `;
 
             if (existingTransaction) {
-                return existingTransaction;
+                if (existingTransaction.status === "BLOCKED") {
+                    const [priorAssessment] = await tx`
+                        SELECT risk_score, reasons
+                        FROM fraud_assessments
+                        WHERE transaction_id = ${existingTransaction.id}
+                        ORDER BY id DESC
+                        LIMIT 1
+                    `;
+
+                    return {
+                        blocked: true as const,
+                        assessment: {
+                            riskScore: Number(priorAssessment?.risk_score ?? 0),
+                            reasons: Array.isArray(priorAssessment?.reasons)
+                                ? priorAssessment.reasons
+                                : [],
+                        },
+                    };
+                }
+
+                return { blocked: false as const, transaction: existingTransaction };
             }
 
             console.log({
@@ -118,6 +143,62 @@ export async function createTransfer (
 
             if (currentBalance < amount) {
                 throw new InsufficientBalanceError();
+            }
+
+            // Evaluate fraud risk inside the locked transaction so velocity checks
+            // reflect the latest committed ledger state without race conditions.
+            const assessment = await assessTransferRisk(
+                tx,
+                fromWalletId,
+                toWalletId,
+                amount,
+                currentBalance,
+            );
+
+            if (assessment.decision === "BLOCK") {
+                const [blockedTransaction] = await tx`
+                    INSERT INTO transactions (
+                        type,
+                        status,
+                        reference,
+                        initiated_by_user_id,
+                        idempotency_key
+                    )
+                    VALUES (
+                        'TRANSFER',
+                        'BLOCKED',
+                        ${randomUUID()},
+                        ${userId},
+                        ${idempotencyKey}
+                    )
+                    RETURNING *
+                `;
+
+                if (!blockedTransaction) {
+                    throw new Error("Failed to record blocked transfer transaction");
+                }
+
+                await recordFraudAssessment(tx, blockedTransaction.id, assessment);
+
+                await tx`
+                    INSERT INTO jobs (
+                        type,
+                        payload
+                    )
+                    VALUES (
+                        'FRAUD_ALERT',
+                        ${sql.json({
+                            transactionId: Number(blockedTransaction.id),
+                            decision: assessment.decision,
+                            riskScore: assessment.riskScore,
+                            reasons: assessment.reasons,
+                        })}
+                    )
+                `;
+
+                // Return instead of throwing inside sql.begin so PostgreSQL COMMITs
+                // the BLOCKED audit trail and alert while moving zero money.
+                return { blocked: true as const, assessment };
             }
 
             const [transaction] = await tx`
@@ -184,6 +265,8 @@ export async function createTransfer (
                 throw new Error("Failed to complete transfer transaction");
             }
 
+            await recordFraudAssessment(tx, completedTransaction.id, assessment);
+
             await tx`
                 INSERT INTO jobs (
                     type,
@@ -198,9 +281,36 @@ export async function createTransfer (
                 )
             `;
 
-            return completedTransaction;
+            if (assessment.decision === "REVIEW") {
+                await tx`
+                    INSERT INTO jobs (
+                        type,
+                        payload
+                    )
+                    VALUES (
+                        'FRAUD_ALERT',
+                        ${sql.json({
+                            transactionId: Number(completedTransaction.id),
+                            decision: assessment.decision,
+                            riskScore: assessment.riskScore,
+                            reasons: assessment.reasons,
+                        })}
+                    )
+                `;
+            }
+
+            return { blocked: false as const, transaction: completedTransaction };
 
         });
+
+        if (outcome.blocked) {
+            throw new FraudBlockedError(
+                outcome.assessment.riskScore,
+                outcome.assessment.reasons,
+            );
+        }
+
+        return outcome.transaction;
     } catch (error: any) {
         if (
             error.code === "23505" &&

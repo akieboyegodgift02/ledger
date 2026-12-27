@@ -27,6 +27,21 @@ export async function processNextJob() {
             console.log(
                 `Notification sent for transaction ${job.payload.transactionId} to wallet ${job.payload.walletId}`
             );
+        } else if (job.type === "FRAUD_ALERT") {
+            if (
+                typeof job.payload !== "object" ||
+                job.payload === null ||
+                typeof job.payload.transactionId !== "number" ||
+                typeof job.payload.riskScore !== "number" ||
+                (job.payload.decision !== "REVIEW" && job.payload.decision !== "BLOCK") ||
+                !Array.isArray(job.payload.reasons)
+            ) {
+                throw new Error("Invalid FRAUD_ALERT payload");
+            }
+
+            console.log(
+                `Fraud alert (${job.payload.decision}, score ${job.payload.riskScore}) for transaction ${job.payload.transactionId}: ${job.payload.reasons.join(", ")}`
+            );
         } else {
             throw new Error(`Unknown job type: ${job.type}`);
         }
