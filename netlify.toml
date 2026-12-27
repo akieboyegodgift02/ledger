@@ -1,0 +1,25 @@
+[build]
+  command = "npm run typecheck"
+  publish = "public"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+  # Native addon (@node-rs/argon2) and Fastify internals stay external for esbuild
+  external_node_modules = [
+    "@node-rs/argon2",
+    "fastify",
+    "@fastify/aws-lambda",
+    "@fastify/jwt"
+  ]
+
+# Scheduled outbox drain (replaces the infinite while(true) loop on serverless)
+[functions."worker"]
+  schedule = "* * * * *"
+
+# Proxy all HTTP routes to the Fastify API function
+[[redirects]]
+  from = "/*"
+  to = "/.netlify/functions/api/:splat"
+  status = 200
+  force = true

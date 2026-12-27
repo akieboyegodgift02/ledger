@@ -1,9 +1,8 @@
 import postgres from "postgres";
+import { sql } from "../../db/index.js";
 import { hashPassword, verifyPassword } from "../../lib/password.js";
 import { EmailAlreadyExistsError } from "../../errors/email-already-exists-error.js";
 import { InvalidCredentialsError }  from "../../errors/invalid-credentials-error.js";
-
-const sql = postgres(process.env.DATABASE_URL!);
 
 export async function registerUser(
   email: string,
