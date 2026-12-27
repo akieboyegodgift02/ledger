@@ -42,10 +42,11 @@ export async function createTransfer (
         for (const walletId of walletIds) {
 
             const [wallet] = await tx `
-                SELECT id, account_id, currency, status
-                FROM wallets
-                WHERE id = ${walletId}
-                FOR UPDATE
+                SELECT w.id, w.account_id, a.user_id AS owner_user_id, w.currency, w.status
+                FROM wallets w
+                JOIN accounts a ON a.id = w.account_id
+                WHERE w.id = ${walletId}
+                FOR UPDATE OF w
             `
 
             if (!wallet) {
@@ -116,7 +117,7 @@ export async function createTransfer (
                 senderWalletOwnerId: Number(senderWallet.account_id),
             });
             
-            if (Number(senderWallet.account_id) !== userId) {
+            if (Number(senderWallet.owner_user_id) !== userId) {
                 throw new WalletOwnershipError;
             }
 
@@ -314,7 +315,8 @@ export async function createTransfer (
     } catch (error: any) {
         if (
             error.code === "23505" &&
-            error.constraint === "transaction_user_idempotency_key_unique"
+            (error.constraint === "transactions_user_idempotency_key_unique" ||
+                error.constraint_name === "transactions_user_idempotency_key_unique")
         ) {
             const [existingTransaction] = await  sql`
                 SELECT *

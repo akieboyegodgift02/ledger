@@ -28,6 +28,7 @@ const { recoverStaleJobs } = await import(
 
 const runId = randomUUID().slice(0, 8);
 const createdUserIds: number[] = [];
+const createdAccountIds: number[] = [];
 const createdWalletIds: number[] = [];
 const createdJobIds: number[] = [];
 
@@ -83,10 +84,17 @@ async function createUserWithWallet(label: string): Promise<UserSession> {
   assert.equal(login.status, 200);
   const token = login.data.token as string;
 
-  // Assumes wallets.account_id matches users.id as used by the current services.
+  const [account] = await sql`
+    INSERT INTO accounts (user_id, status)
+    VALUES (${userId}, 'ACTIVE')
+    RETURNING id
+  `;
+  const accountId = Number(account?.id);
+  createdAccountIds.push(accountId);
+
   const [wallet] = await sql`
     INSERT INTO wallets (account_id, currency, status)
-    VALUES (${userId}, 'NGN', 'ACTIVE')
+    VALUES (${accountId}, 'NGN', 'ACTIVE')
     RETURNING id
   `;
   const walletId = Number(wallet?.id);
@@ -154,6 +162,9 @@ describe("ledger integration & concurrency tests", () => {
           `;
         }
         await sql`DELETE FROM wallets WHERE id = ANY(${createdWalletIds})`;
+      }
+      if (createdAccountIds.length > 0) {
+        await sql`DELETE FROM accounts WHERE id = ANY(${createdAccountIds})`;
       }
       if (createdUserIds.length > 0) {
         await sql`DELETE FROM users WHERE id = ANY(${createdUserIds})`;

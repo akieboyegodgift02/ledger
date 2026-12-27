@@ -6,7 +6,7 @@ ALTER TABLE transactions
 
 CREATE TABLE IF NOT EXISTS fraud_assessments (
     id BIGSERIAL PRIMARY KEY,
-    transaction_id BIGINT NOT NULL REFERENCES transactions(id),
+    transaction_id INTEGER NOT NULL REFERENCES transactions(id),
     risk_score INTEGER NOT NULL CHECK (risk_score BETWEEN 0 AND 100),
     decision TEXT NOT NULL CHECK (decision IN ('ALLOW', 'REVIEW', 'BLOCK')),
     reasons JSONB NOT NULL DEFAULT '[]'::jsonb,

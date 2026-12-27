@@ -4,13 +4,14 @@ import { WalletNotFoundError } from "../../../errors/wallet-not-found-error.js";
 export async function getUserWallets(userId: number) {
   const wallets = await sql`
     SELECT
-      id,
-      account_id,
-      currency,
-      status
-    FROM wallets
-    WHERE account_id = ${userId}
-    ORDER BY id
+      w.id,
+      w.account_id,
+      w.currency,
+      w.status
+    FROM wallets w
+    JOIN accounts a ON a.id = w.account_id
+    WHERE a.user_id = ${userId}
+    ORDER BY w.id
   `;
 
   return wallets;
@@ -22,17 +23,18 @@ export async function getUserWallet(
 ) {
   const [wallet] = await sql`
     SELECT
-      id,
-      account_id,
-      currency,
-      status
-    FROM wallets
-    WHERE id = ${walletId}
-      AND account_id = ${userId}
+      w.id,
+      w.account_id,
+      w.currency,
+      w.status
+    FROM wallets w
+    JOIN accounts a ON a.id = w.account_id
+    WHERE w.id = ${walletId}
+      AND a.user_id = ${userId}
   `;
 
   if (!wallet) {
-    throw new WalletNotFoundError;
+    throw new WalletNotFoundError();
   }
 
   return wallet;
